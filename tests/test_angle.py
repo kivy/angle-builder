@@ -1,12 +1,19 @@
 import os
+import stat
 import tempfile
 import shutil
 
 import pytest
 
-from angle_builder.angle import ANGLE
+from angle_builder.angle import ANGLE, OUTPUT_ARTIFACT_MODES
 from angle_builder.storage import StorageFolderManager
 from angle_builder.depot_tools import DepotTools
+
+
+def _remove_readonly(func, path, _):
+    # Git marks its object files read-only, which Windows refuses to delete.
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
 
 
 @pytest.fixture
@@ -24,7 +31,7 @@ def angle(request):
     )
 
     def finalizer():
-        shutil.rmtree(_tmpdir)
+        shutil.rmtree(_tmpdir, onerror=_remove_readonly)
 
     request.addfinalizer(finalizer)
 
@@ -72,3 +79,35 @@ def test_generate_build_targets_ios_universal(angle):
     assert x64_iphonesimulator[0] in universal_all_iphone
     assert arm64_iphonesimulator[0] in universal_all_iphone
     assert arm64_iphoneos[0] in universal_all_iphone
+
+
+def test_generate_build_targets_windows(angle):
+
+    x64_windows = angle._generate_build_targets("windows-x64")
+    arm64_windows = angle._generate_build_targets("windows-arm64")
+
+    assert len(x64_windows) == 1
+    assert len(arm64_windows) == 1
+    assert 'target_os="win"' in x64_windows[0]["gn_args"]
+    assert 'target_cpu="x64"' in x64_windows[0]["gn_args"]
+    assert 'target_cpu="arm64"' in arm64_windows[0]["gn_args"]
+
+    # Direct3D 11 only.
+    for windows in (x64_windows, arm64_windows):
+        for backend in ("vulkan", "gl", "d3d9", "null"):
+            assert f"angle_enable_{backend}=false" in windows[0]["gn_args"]
+
+
+def test_extra_gn_args(angle):
+
+    angle.extra_gn_args = ["angle_assert_always_on=true"]
+
+    for mode in ("windows-x64", "macos-universal"):
+        for build_target in angle._generate_build_targets(mode):
+            assert build_target["gn_args"][-1] == "angle_assert_always_on=true"
+
+
+def test_every_output_artifact_mode_builds(angle):
+
+    for mode in OUTPUT_ARTIFACT_MODES:
+        assert angle._generate_build_targets(mode), mode

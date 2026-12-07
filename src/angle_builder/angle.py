@@ -2,9 +2,33 @@ import logging
 import os
 import subprocess
 import shutil
+import sys
 import tempfile
 
 from angle_builder.storage import StorageFolderManager
+
+# The values accepted as ``output_artifact_mode``.
+OUTPUT_ARTIFACT_MODES = (
+    "macos-x64",
+    "macos-arm64",
+    "macos-universal",
+    "iphoneos-arm64",
+    "iphonesimulator-x64",
+    "iphonesimulator-arm64",
+    "iphoneall-universal",
+    "windows-x64",
+    "windows-arm64",
+)
+
+
+def _tool(name: str) -> str:
+    """
+    Returns the full path of a depot_tools command.
+
+    On Windows, depot_tools commands are ``.bat`` files, which
+    ``subprocess`` only finds by their full path.
+    """
+    return shutil.which(name) or name
 
 
 class ANGLE:
@@ -14,9 +38,11 @@ class ANGLE:
         storage_manager: StorageFolderManager,
         revision: str = None,
         logger_level: int = logging.INFO,
+        extra_gn_args: list = None,
     ):
         self.branch = branch
         self.revision = revision
+        self.extra_gn_args = list(extra_gn_args or [])
         self.storage_manager = storage_manager
         self._logger = logging.getLogger(__name__)
         self._logger.setLevel(logger_level)
@@ -93,7 +119,7 @@ class ANGLE:
         )
 
         subprocess.run(
-            ["python", "scripts/bootstrap.py"],
+            [sys.executable, "scripts/bootstrap.py"],
             cwd=self.angle_path,
             check=True,
         )
@@ -105,7 +131,7 @@ class ANGLE:
         self._logger.info("Syncing ANGLE repository for branch %s", self.branch)
 
         subprocess.run(
-            ["gclient", "sync"],
+            [_tool("gclient"), "sync"],
             cwd=self.angle_path,
             check=True,
         )
@@ -201,6 +227,34 @@ class ANGLE:
                 }
             )
 
+        # Windows builds keep only the Direct3D 11 backend, which covers
+        # every supported Windows version (WARP, its software rasterizer,
+        # included). The other backends would add about 3 MB to
+        # libGLESv2.dll and a quarter to the build time.
+        windows_gn_args = [
+            "is_component_build=false",
+            "is_debug=false",
+            "angle_enable_wgpu=false",
+            "angle_enable_vulkan=false",
+            "angle_enable_gl=false",
+            "angle_enable_d3d9=false",
+            "angle_enable_null=false",
+            "symbol_level=0",
+            'target_os="win"',
+        ]
+
+        for cpu in ("x64", "arm64"):
+            if output_artifact_mode == f"windows-{cpu}":
+                builds.append(
+                    {
+                        "name": f"windows-{cpu}",
+                        "gn_args": windows_gn_args + [f'target_cpu="{cpu}"'],
+                    }
+                )
+
+        for build in builds:
+            build["gn_args"] = build["gn_args"] + self.extra_gn_args
+
         return builds
 
     def _gn_gen(self, build_target: dict) -> None:
@@ -216,7 +270,7 @@ class ANGLE:
 
         subprocess.run(
             [
-                "gn",
+                _tool("gn"),
                 "gen",
                 f"out/{build_target['name']}",
                 "--args=" + " ".join(build_target["gn_args"]),
@@ -238,7 +292,7 @@ class ANGLE:
 
         subprocess.run(
             [
-                "autoninja",
+                _tool("autoninja"),
                 "-C",
                 f"out/{build_target['name']}",
                 "libEGL",
@@ -334,6 +388,27 @@ class ANGLE:
             )
 
         return [libEGL_dylib_path, libGLESv2_dylib_path]
+
+    def _windows_libs(self, output_artifact_mode: str) -> list:
+        """
+        Returns the DLLs and their import libraries.
+
+        ``d3dcompiler_47.dll`` is left out. Unless the process has already
+        loaded one, ANGLE loads it with a plain ``LoadLibrary``, which
+        searches the application's (``.exe``) folder and then ``System32``,
+        where every supported Windows version has a copy. ANGLE's own folder
+        is not searched, so a copy shipped next to ANGLE would never be used.
+        """
+        out = os.path.join(self.angle_path, "out", output_artifact_mode)
+        return [
+            os.path.join(out, name)
+            for name in (
+                "libEGL.dll",
+                "libGLESv2.dll",
+                "libEGL.dll.lib",
+                "libGLESv2.dll.lib",
+            )
+        ]
 
     def _patch_frameworks_plist(self, framework_path: str) -> None:
         # The Info.plist file is missing CFBundleShortVersionString which
@@ -582,12 +657,16 @@ class ANGLE:
         - iphonesimulator-x64
         - iphonesimulator-arm64
         - iphoneall-universal
+        - windows-x64
+        - windows-arm64
 
         The produced artifact is a .tar.gz archive containing:
         - libEGL
         - libGLESv2
         - include folder
         - LICENSE
+
+        On Windows, the archive also holds the DLLs' import libraries.
         """
         self.clone_and_checkout()
         self.bootstrap()
@@ -625,6 +704,8 @@ class ANGLE:
             libs = self._create_macos_dylibs(output_artifact_mode)
         elif output_artifact_mode.startswith("iphone"):
             libs = self._create_iphoneos_frameworks(output_artifact_mode)
+        elif output_artifact_mode.startswith("windows"):
+            libs = self._windows_libs(output_artifact_mode)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             self._logger.info(

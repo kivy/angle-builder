@@ -1,6 +1,7 @@
 import logging
 import os
 import subprocess
+import sys
 
 from angle_builder.storage import StorageFolderManager
 
@@ -27,9 +28,9 @@ class DepotTools:
         """
         return os.path.join(self.storage_manager.folder_path, "depot_tools")
 
-    def _clone_darwin_linux(self):
+    def _clone(self):
         """
-        Clones depot_tools into our storage folder for Linux and macOS.
+        Clones depot_tools into our storage folder.
         """
         self._logger.info(
             "Cloning depot_tools into '%s'", self.depot_tools_path
@@ -60,6 +61,11 @@ class DepotTools:
         self._logger.info("Ensuring depot_tools is available and in PATH")
 
         if not os.path.exists(self.depot_tools_path):
-            self._clone_darwin_linux()
+            self._clone()
 
         self._ensure_depot_tools_is_in_path()
+
+        if sys.platform == "win32":
+            # Use the locally installed Visual Studio: the default is a
+            # toolchain package only Google employees can download.
+            os.environ.setdefault("DEPOT_TOOLS_WIN_TOOLCHAIN", "0")
