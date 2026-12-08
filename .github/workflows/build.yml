@@ -10,7 +10,12 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # ANGLE's chromium/7151 compiles its Metal shaders with the `metal` in
+    # Xcode's default toolchain. Since Xcode 26 that is only a stub (the
+    # Metal toolchain is a separate component, found through `xcrun`), so
+    # build with Xcode 16 on macos-15. Newer ANGLE branches call
+    # `xcrun metal` and can go back to macos-latest.
+    runs-on: macos-15
 
     steps:
       - name: Checkout angle-builder
