@@ -10,7 +10,12 @@ env:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # ANGLE's chromium/7151 compiles its Metal shaders with the `metal` in
+    # Xcode's default toolchain. Since Xcode 26 that is only a stub (the
+    # Metal toolchain is a separate component, found through `xcrun`), so
+    # build with Xcode 16 on macos-15. Newer ANGLE branches call
+    # `xcrun metal` and can go back to macos-latest.
+    runs-on: macos-15
 
     steps:
       - name: Checkout angle-builder
@@ -49,9 +54,103 @@ jobs:
           name: macos-angle-artifacts
           path: ${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}
 
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    name: build-windows (${{ matrix.arch }})
+    # Chromium's toolchain pins the Visual Studio version: chromium/7151
+    # needs Visual Studio 2022, which windows-2025 no longer has. arm64 is
+    # cross-compiled on the same x64 runner.
+    runs-on: windows-2022
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout angle-builder
+        uses: actions/checkout@v4
+
+      # The runner's own Python only runs angle-builder and ANGLE's
+      # bootstrap script: gclient hooks and gn find depot_tools' python3.bat
+      # first on PATH, which runs depot_tools' bundled Python.
+      - name: Install angle-builder
+        run: pip install .
+
+      # Chromium checkouts are large, with deep paths: keep the storage
+      # folder short, on C:.
+      - name: Build artifacts for windows-${{ matrix.arch }}
+        run: angle-builder windows-${{ matrix.arch }} --storage-folder C:\ab --artifact-output-folder ${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}
+
+      - name: Store artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}-angle-artifacts
+          path: ${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}
+
+  # Renders with each build on a Windows machine of its architecture before
+  # anything is released: once with ANGLE's default (hardware) device type
+  # and once with its WARP device type. Hosted runners have no GPU, so the
+  # default adapter is the Microsoft Basic Render Driver, which is WARP too:
+  # both runs use the software rasterizer, and no GPU driver is tested here.
+  smoke-windows:
+    needs: build-windows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, runner: windows-2025}
+          - {arch: arm64, runner: windows-11-arm}
+    name: smoke-windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Checkout angle-builder
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}-angle-artifacts
+          path: artifact
+
+      - name: Extract
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory angle | Out-Null
+          tar -xzf (Get-ChildItem artifact\*.tar.gz).FullName -C angle
+          Get-ChildItem angle | Format-Table Name, Length
+
+      - name: Smoke test (default device type)
+        run: python ci/egl_smoke.py angle
+
+      - name: Smoke test (WARP device type)
+        run: python ci/egl_smoke.py angle --warp
+
+  release:
+    needs: [build, build-windows, smoke-windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    # Creating the draft release needs write access whatever the
+    # repository's default token permissions are.
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-angle-artifacts'
+          path: ${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}
+          merge-multiple: true
+
       - name: Upload artifacts to release
         uses: softprops/action-gh-release@v0.1.15
-        if: startsWith(github.ref, 'refs/tags/')
         with:
           files: "${{ env.ANGLE_BUILDER_OUTPUT_FOLDER }}/*"
           draft: true

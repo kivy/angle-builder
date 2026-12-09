@@ -6,7 +6,7 @@ import sys
 from angle_builder import __version__
 from angle_builder.depot_tools import DepotTools
 from angle_builder.storage import StorageFolderManager
-from angle_builder.angle import ANGLE
+from angle_builder.angle import ANGLE, OUTPUT_ARTIFACT_MODES
 
 __author__ = "Kivy Team and other contributors"
 __copyright__ = "Kivy Team and other contributors"
@@ -30,6 +30,7 @@ def parse_args(args):
     parser.add_argument(
         dest="output_artifact_mode",
         help="Output artifact mode",
+        choices=OUTPUT_ARTIFACT_MODES,
     )
     parser.add_argument(
         "--version",
@@ -70,6 +71,14 @@ def parse_args(args):
         help="Output folder for artifacts",
         default=None,
     )
+    parser.add_argument(
+        "--gn-arg",
+        dest="extra_gn_args",
+        help="Extra GN argument for every build, e.g. angle_enable_vulkan=false"
+        " (repeatable)",
+        action="append",
+        default=[],
+    )
 
     parser.set_defaults(loglevel=logging.INFO)
 
@@ -104,6 +113,7 @@ def main(args):
         branch=args.branch,
         storage_manager=storage_manager,
         logger_level=args.loglevel,
+        extra_gn_args=args.extra_gn_args,
     )
     angle.build(
         output_artifact_mode=args.output_artifact_mode,

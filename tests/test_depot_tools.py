@@ -35,17 +35,17 @@ def test_depot_tools_path(depot_tools):
 def test_ensure_depot_tools_cloned(depot_tools):
     # Just check that the folder exists
     with mock.patch(
-        "angle_builder.depot_tools.DepotTools._clone_darwin_linux"
-    ) as _m__clone_darwin_linux:
+        "angle_builder.depot_tools.DepotTools._clone"
+    ) as _m__clone:
         depot_tools.ensure_depot_tools()
-        _m__clone_darwin_linux.assert_called_once()
+        _m__clone.assert_called_once()
 
 
 def test_ensure_depot_tools_is_in_path(depot_tools):
     with mock.patch(
-        "angle_builder.depot_tools.DepotTools._clone_darwin_linux"
-    ) as _m__clone_darwin_linux:
+        "angle_builder.depot_tools.DepotTools._clone"
+    ) as _m__clone:
         depot_tools.ensure_depot_tools()
-        _m__clone_darwin_linux.assert_called_once()
+        _m__clone.assert_called_once()
     _path_content = os.environ["PATH"].split(os.pathsep)
     assert depot_tools.depot_tools_path in _path_content
